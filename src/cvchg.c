@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * cvchg 内核辅助模块 —— 欧加系多机型多协议恒压充电（ko_abi=10）
+ * cvchg 内核辅助模块 —— 欧加系多机型多协议恒压充电（ko_abi=1037）
  *
  * 七套运行期可逆机制（都在厂商驱动 oplus_chg_v2.ko 内，零硬编码偏移、零新增 GKI 符号、停用/卸载原子还原）：
  *
@@ -93,7 +93,7 @@ static void puc_restore_all(void);
 
 /* 单调递增 ABI 版本号：钩子/参数契约变更时递增，须与 src/rust/sys.rs EXPECTED_KO_ABI 一致，
  * 供守护进程在软重启/热升级后识别并自动 rmmod + insmod 替换驻留的旧版 cvchg.ko。 */
-#define CVCHG_KO_ABI 10
+#define CVCHG_KO_ABI 1037
 
 static int ko_abi_get(char *buf, const struct kernel_param *kp)
 {
@@ -490,6 +490,115 @@ static unsigned long cv_anchor_desc(unsigned long fn)
 	return 0;
 }
 
+/* One bounded pass at module load. Track only the meanings needed for
+ *   level < desc->count     and     row = desc->rows + level * 20.
+ * No fixed field address, instruction index, register number or firmware ID.
+ * A tag carries the aligned strategy field offset in its high bits. */
+enum cv_reg_kind {
+	CV_NONE, CV_OBJ, CV_DESC, CV_COUNT, CV_LEVEL, CV_ROWS, CV_STRIDE
+};
+
+#define CV_PUC_WORDS 64
+#define CV_KIND(x) ((x) & 7u)
+#define CV_OFF(x) ((x) & ~7u)
+
+/* Positive: inferred offset. Zero: no proof. Negative: conflicting evidence. */
+static int curve_infer_offset(unsigned long fn)
+{
+	u32 reg[32] = { CV_OBJ };
+	u32 bound = 0, indexed = 0;
+	int i;
+
+	for (i = 0; i < CV_PUC_WORDS; i++) {
+		u32 w = cv_rd32(fn + i * 4);
+		u32 rd = w & 31u, rn = (w >> 5) & 31u, rm = (w >> 16) & 31u;
+		u32 a = reg[rn], b = reg[rm], value = 0;
+		u32 imm = (w >> 10) & 0xfffu, op = w & 0xffc00000u;
+
+		/* Follow the entry fall-through path only. Calls invalidate
+		 * argument/scratch registers, but preserve the x19..x28 aliases. */
+		if ((w & 0xfc000000u) == 0x94000000u ||
+		    (w & 0xfffffc1fu) == 0xd63f0000u) {
+			int j;
+			for (j = 0; j < 19; j++)
+				reg[j] = 0;
+			reg[30] = 0;
+			continue;
+		}
+		if ((w & 0xfc000000u) == 0x14000000u ||
+		    (w & 0xfffffc1fu) == 0xd65f0000u ||
+		    (w & 0xfffffc1fu) == 0xd61f0000u)
+			break;
+		if ((w & 0x7e000000u) == 0x34000000u || /* cbz/cbnz */
+		    (w & 0x7e000000u) == 0x36000000u || /* tbz/tbnz */
+		    (w & 0xff000010u) == 0x54000000u || /* b.cond */
+		    (w & 0xfffff01fu) == 0xd503201fu)   /* hints */
+			continue;
+
+		if ((w & 0xffe0fc1fu) == 0x6b00001fu && i + 1 < CV_PUC_WORDS) {
+			/* cmp Wlevel,Wcount; b.ge  or cmp Wcount,Wlevel; b.le */
+			u32 branch = cv_rd32(fn + (i + 1) * 4) & 0xff00001fu;
+			bool direct = CV_KIND(a) == CV_LEVEL && CV_KIND(b) == CV_COUNT &&
+				      (branch == 0x5400000au || branch == 0x54000002u);
+			bool reverse = CV_KIND(b) == CV_LEVEL && CV_KIND(a) == CV_COUNT &&
+				       (branch == 0x5400000du || branch == 0x54000009u);
+
+			if ((direct || reverse) && CV_OFF(a) == CV_OFF(b)) {
+				if (bound && bound != CV_OFF(a))
+					return -1;
+				bound = CV_OFF(a);
+			}
+			continue;
+		}
+
+		if ((w & 0xffe0ffe0u) == 0xaa0003e0u) { /* mov Xd,Xm */
+			value = b;
+		} else if (op == 0xf9400000u) { /* ldr Xt,[Xn,#imm] */
+			if (a == CV_OBJ && imm)
+				value = (imm * 8) | CV_DESC;
+			else if (CV_KIND(a) == CV_DESC && !imm)
+				value = CV_OFF(a) | CV_ROWS;
+		} else if (op == 0xb9400000u || op == 0xb9800000u) { /* ldr W / ldrsw */
+			if (CV_KIND(a) == CV_DESC && imm == 2)
+				value = CV_OFF(a) | CV_COUNT;
+			else if (a == CV_OBJ && imm > 2 && !(imm & 1))
+				value = (imm * 4 - 8) | CV_LEVEL;
+		} else if ((w & 0x7fffffe0u) == (0x52800000u | (PUC_ROW_SZ << 5))) {
+			value = CV_STRIDE; /* mov Wd/Xd,#sizeof(row) */
+		} else if ((w & 0xff608000u) == 0x9b200000u) { /* smaddl/umaddl */
+			u32 base = reg[(w >> 10) & 31u];
+			u32 level = a == CV_STRIDE ? b : b == CV_STRIDE ? a : 0;
+
+			if (CV_KIND(base) == CV_ROWS && CV_KIND(level) == CV_LEVEL &&
+			    CV_OFF(level) == CV_OFF(base) && rd != 31) {
+				if (indexed && indexed != CV_OFF(base))
+					return -1;
+				indexed = CV_OFF(base);
+			}
+		} else if ((w & 0x3a000000u) == 0x28000000u) { /* stp / ldp */
+			if (w & (1u << 22)) {
+				reg[rd] = 0;
+				reg[(w >> 10) & 31u] = 0;
+			}
+			if (w & (1u << 23))
+				reg[rn] = 0;
+			continue;
+		} else if ((w & 0x3bc00000u) == 0x39000000u ||
+			   (w & 0x3bc00c00u) == 0x38000000u) {
+			continue; /* str/stur without writeback */
+		}
+		/* Unknown instructions cannot provide a new alias. */
+		if (rd != 31)
+			reg[rd] = value;
+	}
+	if (bound && indexed && bound != indexed)
+		return -1;
+	return bound && bound == indexed ? (int)bound : 0;
+}
+
+static bool curve_layout_ok;
+static bool puc_kp_ok;
+
 /* 在 get_data 入口 64 条指令内找来自 puc（x0 或其 mov xM,x0 别名）的
  * ldr Xt,[base,#o1] 与随后同基址家族 ldr Wt,[base,#o1+8]（验证 curve_desc + cur_level 布局）。
  * 跨 C15~C17 7 个实机 OTA 镜像已验证：w[i] 均以 x0 为基址，w[j] 以 x0 或 x20(mov x20,x0) 为基址。 */
@@ -574,6 +683,7 @@ static int cv_resolve_puc(void)
 	struct kprobe anchor = { 0 };
 	unsigned long an, desc, gd = 0, matched_off = 0;
 	int doff = 0, i;
+	bool verified = false, ambiguous = false;
 
 	if (cv_register_kprobe_mod(&anchor, "oplus_chg_v2:puc2_strategy_register",
 				   "puc2_strategy_register")) {
@@ -594,25 +704,40 @@ static int cv_resolve_puc(void)
 	}
 	for (i = 0; i < (int)ARRAY_SIZE(gd_offs); i++) {
 		unsigned long cand = puc_rd_u64((const void *)(desc + gd_offs[i]));
-		int cand_doff = 0;
+		int cand_doff = 0, inferred;
 
 		if (!kaddr_valid(cand) || (cand & 3))
 			continue;
 		if (!puc_entry_ok(cv_rd32(cand)))
 			continue;
-		if (!cv_fingerprint(cand, &cand_doff))
+		inferred = curve_infer_offset(cand);
+		if (inferred < 0) {
+			ambiguous = true;
 			continue;
-		if (!cv_has_stride(cand))
+		}
+		if (!cv_fingerprint(cand, &cand_doff) || !cv_has_stride(cand)) {
+			if (!inferred)
+				continue;
+			cand_doff = inferred;
+		}
+		if (gd) {
+			if (gd != cand || doff != cand_doff)
+				ambiguous = true;
 			continue;
+		}
+		/* Keep upstream's first match for its original voltage hook. The
+		 * optional current editor also requires independent bounds/index
+		 * proofs and a unique entry, even when ladder_hook is disabled. */
 		gd = cand;
 		doff = cand_doff;
+		verified = inferred > 0 && inferred == cand_doff;
 		matched_off = gd_offs[i];
-		break;
 	}
 	if (!gd) {
 		pr_err("cvchg: anchor get_data/指纹未匹配 (desc=%#lx)\n", desc);
 		return -EINVAL;
 	}
+	curve_layout_ok = verified && !ambiguous;
 	g_puc_addr = gd;
 	g_desc_off = doff;
 	g_ladder_src = 1;
@@ -833,6 +958,8 @@ static int puc_hook_get(char *buf, const struct kernel_param *kp)
 	return n;
 }
 
+#include "ufcs_curve.inc"
+
 /* 读路径统一经 puc_rd 逐行校验（仅占 20B 栈帧，避免在 kprobe 栈上分配 640B 数组），
  * 先全表校验再持锁原子保存并写入，任一异常均跳过或 fail-closed。*/
 static int puc_pre(struct kprobe *kp, struct pt_regs *regs)
@@ -845,23 +972,35 @@ static int puc_pre(struct kprobe *kp, struct pt_regs *regs)
 	bool has_saved;
 
 	mode = READ_ONCE(ladder_hook);
-	if (mode <= 0 || !kaddr_valid(puc) || (puc & 7))
+	if (mode <= 0 && !READ_ONCE(curve_on))
 		return 0;
+	if (!kaddr_valid(puc) || (puc & 7)) {
+		curve_clear_match(0, 0);
+		return 0;
+	}
 
 	atomic_inc(&puc_calls);
 
-	if (atomic_read(&puc_poisoned) && !READ_ONCE(ladder_force))
+	if (atomic_read(&puc_poisoned) && !READ_ONCE(ladder_force)) {
+		curve_clear_match(0, 0);
 		return 0;
+	}
 
 	desc = puc_rd_u64((const void *)(puc + (unsigned long)g_desc_off));
-	if (!kaddr_valid(desc) || (desc & 7))
+	if (!kaddr_valid(desc) || (desc & 7)) {
+		curve_clear_match(0, 0);
 		return puc_skip(1, "curve_desc ptr", 0, (u32)desc);
+	}
 	rows = puc_rd_u64((const void *)desc);
 	num  = puc_rd_u32((const void *)(desc + 0x8));
-	if (!kaddr_valid(rows) || (rows & 3))
+	if (!kaddr_valid(rows) || (rows & 3)) {
+		curve_clear_match(0, 0);
 		return puc_skip(2, "rows ptr", num, (u32)rows);
-	if (num < 1 || num > PUC_MAXROWS)
+	}
+	if (num < 1 || num > PUC_MAXROWS) {
+		curve_clear_match(rows, num);
 		return puc_skip(3, "num out of range", num, PUC_MAXROWS);
+	}
 
 	want = READ_ONCE(ladder_vbat);
 	has_saved = READ_ONCE(puc_saved_n) > 0;
@@ -877,18 +1016,29 @@ static int puc_pre(struct kprobe *kp, struct pt_regs *regs)
 	for (i = 0; i < (int)num; i++) {
 		puc_rd(row, (const void *)(rows + (unsigned long)i * PUC_ROW_SZ), PUC_ROW_SZ);
 		if (row[1] < 3800 || row[1] > 4700 || row[2] > 20000 ||
-		    row[0] > 22000 || (row[3] & ~7u))
+		    row[0] > 22000 || (row[3] & ~7u)) {
+			curve_clear_match(rows, num);
 			return puc_skip(4, "row range", num, row[1]);
-		if (i && row[2] > prev_ibus)
+		}
+		if (i && row[2] > prev_ibus) {
+			curve_clear_match(rows, num);
 			return puc_skip(5, "row order", num, row[2]);
+		}
 		prev_ibus = row[2];
 		if ((mode == 2 || i == (int)num - 1) &&
 		    row[1] >= 4000 && want >= 4400 && want <= 4600 &&
 		    (want > (int)row[1] || (want < (int)row[1] && has_saved)))
 			need_patch = true;
 	}
-	if (!(row[3] & 1u))
+	if (!(row[3] & 1u)) {
+		curve_clear_match(rows, num);
 		return puc_skip(6, "last flag bit0 not set", num, row[3]);
+	}
+
+	if (READ_ONCE(curve_on))
+		curve_update(puc, desc, rows, num);
+	if (mode <= 0)
+		return 0;
 
 	if (!need_patch && (!has_saved || (int)row[1] != want))
 		atomic_set(&puc_orig_last_vbat, (int)row[1]);
@@ -993,7 +1143,6 @@ static struct kprobe puc_kp = {
 	.pre_handler = puc_pre,
 };
 
-static bool puc_kp_ok;
 
 static int puc_stat_get(char *buf, const struct kernel_param *kp)
 {
@@ -4902,6 +5051,7 @@ static void __exit cvchg_exit(void)
 	unsigned long sv_flags;
 
 	WRITE_ONCE(full_hook, false);
+	WRITE_ONCE(curve_on, false);
 	WRITE_ONCE(ladder_hook, 0);
 	WRITE_ONCE(warm_hook, 0);
 	WRITE_ONCE(pdo_hook, false);
@@ -4981,6 +5131,7 @@ static void __exit cvchg_exit(void)
 		unregister_kprobe(&puc_kp);
 		puc_kp_ok = false;
 	}
+	curve_commit(-1);
 	puc_restore_all();
 
 	if (vote_kp_ok) {

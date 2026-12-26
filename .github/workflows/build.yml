@@ -32,6 +32,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Test current overlay and voltage hooks on synthetic tables
+        run: bash tools/test_curve.sh
+
       - name: Setup Rust stable + clippy + aarch64-unknown-linux-musl
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
@@ -53,6 +56,20 @@ jobs:
         with:
           name: cvchg-rust-bin
           path: 产物/cvchg/bin/cvchg
+          retention-days: 7
+
+  offline-curve-replay:
+    name: Offline curve verifier (no device data)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tools/test_curve.sh --windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: curve-replay
+          path: curve-replay.exe
+          if-no-files-found: error
           retention-days: 7
 
   build-ko:

@@ -14,10 +14,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::device::{PlatformCaps, ProtoDisableMode};
 
-pub const MODULE_VERSION: &str = "v2.4.4-beta.2";
+pub const MODULE_VERSION: &str = "v2.4.4-beta.2-curve.1";
 /// Monotonic kernel module ABI version; must match `CVCHG_KO_ABI` in `src/cvchg.c`.
 /// Bumped whenever hooks/params change so soft-reboot/in-place upgrades hot-replace stale `cvchg.ko`.
-pub const EXPECTED_KO_ABI: i64 = 10;
+pub const EXPECTED_KO_ABI: i64 = 1037;
 /// Hard 11V-bus current upper bound for UFCS(15) (`13700 mA`).
 pub const UFCS_CAP_MAX_LIMIT: i64 = 13700;
 /// Hard 11V-bus current upper bound for PPS(8) (`6000 mA`, decoupled from per-device profile defaults).
@@ -1321,6 +1321,7 @@ pub fn clear_kernel_hooks_opts(env: &SysEnv, keep_svooc_init: bool) {
         return;
     }
     for param in &[
+        "ufcs_curve",
         "full_hook",
         "ladder_hook",
         "warm_hook",

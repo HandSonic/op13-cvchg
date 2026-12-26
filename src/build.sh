@@ -367,6 +367,7 @@ if [ "$DO_BUILD_KO" = "1" ]; then
     rm -rf "$BUILD"
     mkdir -p "$BUILD" "$OUT"
     cp -f "$SRC_PATH" "$BUILD/$SRC_BASE"
+    cp -f "$HERE/ufcs_curve.inc" "$BUILD/"
     printf 'obj-m := %s.o\n' "$MODNAME" > "$BUILD/Makefile"
 
     echo "== 构建 $MODNAME =="
