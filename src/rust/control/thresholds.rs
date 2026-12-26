@@ -700,6 +700,7 @@ pub fn parse_kernel_safety_votes(content: &str) -> KernelSafetyParseResult {
 /// Atomic single-read snapshot of `<UFCS|PPS|VOOC>_CURR/status` voters for one tick.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProtoStatusVotes {
+    pub curve_vote: Option<BusMa>,
     pub adapter_imax: i64,
     pub ufcs_base_max: i64,
     pub kernel_safety: KernelSafetyParseResult,
@@ -710,6 +711,7 @@ pub struct ProtoStatusVotes {
 pub fn read_proto_status_votes(env: &SysEnv, chgtype: i64) -> ProtoStatusVotes {
     let Some(proto) = FastProto::from_chgtype(chgtype) else {
         return ProtoStatusVotes {
+            curve_vote: None,
             adapter_imax: 0,
             ufcs_base_max: 0,
             kernel_safety: KernelSafetyParseResult {
@@ -728,12 +730,18 @@ pub fn read_proto_status_votes(env: &SysEnv, chgtype: i64) -> ProtoStatusVotes {
                 (0, 0)
             };
             ProtoStatusVotes {
+                curve_vote: if proto == FastProto::Ufcs {
+                    crate::curve::vote_limit(&content)
+                } else {
+                    None
+                },
                 adapter_imax,
                 ufcs_base_max,
                 kernel_safety: parse_kernel_safety_votes(&content),
             }
         }
         None => ProtoStatusVotes {
+            curve_vote: None,
             adapter_imax: 0,
             ufcs_base_max: 0,
             kernel_safety: KernelSafetyParseResult {

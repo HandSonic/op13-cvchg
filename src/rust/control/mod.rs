@@ -340,6 +340,7 @@ enum ReconcilerMode {
 /// Idempotent hardware reconciler translating declarative `DesiredHw` into minimal sysfs writes.
 #[derive(Default)]
 struct HwReconciler {
+    curve: crate::curve::Runtime,
     initialized: bool,
     mode: ReconcilerMode,
     forces_applied: bool,
@@ -679,6 +680,18 @@ impl HwReconciler {
             engine.cfg.bypass_force_buck,
         );
 
+        let do_curve = hw.hooks.curve && matches!(hw.control, ControlOut::Active { proto: FastProto::Ufcs, .. });
+        if !self.curve.sync(env, do_curve) {
+            log_line("UFCS_CURVE readback failed, releasing current");
+            self.clear_hooks(env, false);
+            clear_control_forces(env, self.chg_disabled);
+            self.mode = ReconcilerMode::Released;
+            self.forces_applied = false;
+            self.last_hw_ma = -1;
+            engine.mark_write_fail();
+            return;
+        }
+
         // 3. Active control vs released to stock
         match hw.control {
             ControlOut::Released { clear_proto_disables } => {
@@ -1001,9 +1014,9 @@ impl Controller {
             ""
         };
         let body = format!(
-            "PHASE={}\nENGAGED={}\nCV_ONLY={}\nTARGET_MA={}\nCEILING_MA={}\nTHERMAL_PRED={}\nTIMER_COUNT={}\nDROP_COUNT={}\nPROTO_REPLUG_MASK={}\nCSV_FILE={}\n",
+            "PHASE={}\nENGAGED={}\nCV_ONLY={}\nTARGET_MA={}\nCEILING_MA={}\nTHERMAL_PRED={}\nTIMER_COUNT={}\nDROP_COUNT={}\nPROTO_REPLUG_MASK={}\nCSV_FILE={}\nCURVE_LIMIT={}\n",
             st.phase, u8::from(st.engaged), u8::from(st.cv_only), st.target_ma,
-            st.ceiling_ma, st.thermal_pred, st.timer_count, st.drop_count, st.proto_replug_mask, csv_base
+            st.ceiling_ma, st.thermal_pred, st.timer_count, st.drop_count, st.proto_replug_mask, csv_base, self.rec.curve.limit.map_or(0, |m| m.0)
         );
         let path = self.env.state_file();
         if (body != self.last_state_line || !path.is_file())
@@ -1062,7 +1075,7 @@ impl Controller {
             .then_some(b)
     }
 
-    fn sample_tick_obs(&self) -> TickObs {
+    fn sample_tick_obs(&mut self) -> TickObs {
         let usb_online = match read_trimmed(&self.env.usb_online_file).as_deref() {
             Some("1") => Some(true),
             Some("0") => Some(false),
@@ -1113,7 +1126,11 @@ impl Controller {
                 self.engine.cfg.night_thermal_start,
                 self.engine.cfg.night_thermal_end,
             );
+        let ufcs = batt.as_ref().is_some_and(|b| b.wired_online == 1 && b.charge_type == 15)
+            && self.engine.cfg.ufcs_enable == 1 && usb_online == Some(true) && !plc_on;
+        let curve_limit = self.rec.curve.observe(&self.env, ufcs, votes.curve_vote);
         TickObs {
+            curve_limit,
             now_ms: now,
             usb_online,
             batt,
@@ -1267,6 +1284,10 @@ impl Controller {
     fn run_ufcs_mmi_timer_reset_io(&mut self, tr_proto: ActiveProto, reason: &str) -> bool {
         self.log_timer_reset_start(reason);
 
+        if !self.rec.curve.sync(&self.env, false) {
+            self.engine.mark_write_fail();
+            return false;
+        }
         if let CurrentActuator::Votable(node) = tr_proto.current_actuator() {
             if self.rec.pdo_on || self.env.cvchg_param_dir.join("pdo_hook").exists() {
                 let _ = cv_set(&self.env, "pdo_hook", "0");

@@ -151,6 +151,8 @@ pub struct TickObs {
     pub plc_on: bool,
     pub plc_status: String,
     pub ht_hold_exists: bool,
+    /// Present only for a validated device-local UFCS profile.
+    pub curve_limit: Option<BusMa>,
     pub kernel_safety: KernelSafetyParseResult,
     pub health: Option<HealthSample>,
     /// Pre-evaluated night thermal window flag (computed by shell from locked local wall-clock).
@@ -175,6 +177,7 @@ impl Default for TickObs {
             plc_on: false,
             plc_status: String::new(),
             ht_hold_exists: false,
+            curve_limit: None,
             kernel_safety: KernelSafetyParseResult::default(),
             health: None,
             night_active: false,
@@ -206,6 +209,7 @@ pub enum ControlOut {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DesiredHooks {
+    pub curve: bool,
     pub full: bool,
     pub ladder: LadderMode,
     pub ladder_mv: i64,
@@ -224,7 +228,8 @@ pub struct DesiredHooks {
 impl DesiredHooks {
     #[cfg(test)]
     pub const fn any_kernel_hook(self) -> bool {
-        self.full
+        self.curve
+            || self.full
             || self.ladder.is_active()
             || self.warm
             || self.pdo
@@ -770,6 +775,8 @@ impl ControlEngine {
             .map(|v| BusMa(v.limit.0.max(0)));
         let cp_ks = if proto == FastProto::Svooc {
             obs.svooc_stat.as_ref().and_then(SvoocStat::cp_fault_cap_ma)
+        } else if proto == FastProto::Ufcs {
+            obs.curve_limit
         } else {
             None
         };
@@ -1025,6 +1032,7 @@ impl ControlEngine {
             fv_target: self.cfg.fv_target,
             gauge_rate: self.cfg.gauge_rate,
             hooks: DesiredHooks {
+                curve: false,
                 full: allow_ufcs_pps && self.cfg.full_hook_enable == 1,
                 ladder: ladder_mode,
                 ladder_mv: self.eff.ladder_mv,
@@ -1068,7 +1076,7 @@ impl ControlEngine {
         force_write: bool,
     ) -> TickOutput {
         self.update_shell_gate(obs);
-        let hw = self.desired_hw(
+        let mut hw = self.desired_hw(
             obs.warm_stat.as_ref(),
             obs.svooc_stat.as_ref(),
             obs.pps_unlock_stat.as_ref(),
@@ -1078,6 +1086,26 @@ impl ControlEngine {
         let has_timer_reset = events
             .iter()
             .any(|e| matches!(e, TickEvent::TimerReset(_)));
+        // Bound even early-return paths (sensor grace/force rearm). Never
+        // round a lower active vote up to the usual UFCS ramp floor.
+        if let (Some(limit), ControlOut::Active { proto: FastProto::Ufcs, bus_ma, .. }) =
+            (obs.curve_limit, &mut hw.control)
+        {
+            let cap = limit.0.max(0) / 50 * 50;
+            if cap < 300 {
+                hw.control = ControlOut::Released { clear_proto_disables: false };
+                hw.hooks = DesiredHooks::default();
+            } else {
+                *bus_ma = (*bus_ma).min(cap);
+                if let Some(a) = self.active_mut() {
+                    a.target = a.target.min(BusMa(cap));
+                    a.ceiling = a.ceiling.min(BusMa(cap));
+                    hw.hooks.curve = hw.hooks.pdo && a.renegotiate_until_ms == 0
+                        && !has_timer_reset && obs.usb_online == Some(true)
+                        && obs.batt.is_some() && obs.cvchg_loaded && !obs.plc_on;
+                }
+            }
+        }
         if !has_timer_reset {
             if let (ChargePhase::Active(a), ControlOut::Active { bus_ma, .. }) =
                 (&mut self.phase, &hw.control)
@@ -2572,7 +2600,9 @@ impl ControlEngine {
                 || self.batt.batt_temp < 430;
             let tr_latched = self.session.is_tr_latched(a.proto);
             let mut tr = None;
+            // A deliberate low-current plateau is not adapter throttling.
             let tr_ok = self.cfg.timer_reset_enable == 1
+                && !(a.proto == FastProto::Ufcs && obs.curve_limit.is_some())
                 && supports_tr
                 && !tr_latched
                 && !hw_fault_active

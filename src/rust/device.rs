@@ -476,7 +476,7 @@ pub(crate) fn dt_node_enabled(dir: &Path) -> bool {
 
 /// Checks `dt_node_enabled` on the property's parent node and every ancestor up to `dt_root`,
 /// so fast-path direct DT lookups also honor disabled overlay subtrees.
-fn dt_path_enabled(dt_root: &Path, prop_path: &Path) -> bool {
+pub(crate) fn dt_path_enabled(dt_root: &Path, prop_path: &Path) -> bool {
     let mut cur = prop_path.parent();
     while let Some(dir) = cur {
         if !dt_node_enabled(dir) {
@@ -696,7 +696,7 @@ impl DtChgCal {
     }
 }
 
-fn parse_fdt_u32_be_vec(path: &Path) -> Option<Vec<u32>> {
+pub(crate) fn parse_fdt_u32_be_vec(path: &Path) -> Option<Vec<u32>> {
     let bytes = fs::read(path).ok()?;
     if bytes.len() < 4 || bytes.len() % 4 != 0 || bytes.len() > 8192 {
         return None;

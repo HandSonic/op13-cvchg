@@ -338,6 +338,7 @@ pub fn cmd_status(env: &SysEnv) -> String {
     let mut st_engaged = false;
     let mut st_cv_only = false;
     let mut st_drop_count: i64 = 0;
+    let mut curve_limit: i64 = 0;
     let mut st_proto_replug_mask: u8 = 0;
     let mut active_csv = String::new();
     let mut dyn_ceil = String::new();
@@ -360,6 +361,7 @@ pub fn cmd_status(env: &SysEnv) -> String {
                         "PHASE" => st_phase = v.to_string(),
                         "ENGAGED" => st_engaged = v == "1",
                         "CV_ONLY" => st_cv_only = v == "1",
+                        "CURVE_LIMIT" => curve_limit = parse_i64_strict(v).unwrap_or(0),
                         "TARGET_MA" => {
                             if let Some(n) = parse_u64_strict(v) {
                                 last_target = n as i64;
@@ -653,6 +655,8 @@ pub fn cmd_status(env: &SysEnv) -> String {
     out.push_str(&format!("KMI_KEY={}\n", policy.kmi_key));
     out.push_str(&format!("PROFILE_MATCH={}\n", policy.profile_label));
     out.push_str(&format!("BATT_LOG_OK={}\n", batt_log_ok));
+    crate::curve::append_status(env, &mut out);
+    out.push_str(&format!("CURVE_LIMIT={}\n", curve_limit));
     out.push_str(&format!("MOD_DISABLED={}\n", mod_dis));
     out.push_str(&format!("SVC_PID={}\n", pids.svc_pid));
     out.push_str(&format!("ZW_PID={}\n", pids.ctl_pid));
@@ -1795,6 +1799,8 @@ pub fn dispatch_webui(env: &SysEnv, args: &[String]) -> (i32, String) {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("");
     let rest = if args.len() > 1 { &args[1..] } else { &[] };
     match sub {
+        "curve_get" if rest.is_empty() => crate::curve::command(env, None),
+        "curve_set" => crate::curve::command(env, Some(rest)),
         "status" => (0, cmd_status(env)),
         "nodes" => (0, cmd_nodes(env)),
         "adv_info" => {

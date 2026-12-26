@@ -6380,6 +6380,13 @@ fn test_stale_ko_hot_replace_plan_gates() {
         KoLoadPlan::AlreadyCurrent(EXPECTED_KO_ABI)
     );
 
+    // Stock beta.2 also has an ABI number, but lacks the independent current interface.
+    fs::write(env.cvchg_param_dir.join("ko_abi"), "10\n").unwrap();
+    assert!(matches!(plan_ko_load(&env, osrel, false), KoLoadPlan::HotReplace {
+        loaded_abi: Some(10), selection: KoSelection::MatchedKmi { .. }
+    }));
+    assert!(matches!(plan_ko_load(&env, osrel, true), KoLoadPlan::KeepStale { .. }));
+
     // 3. Stale module (missing ko_abi, e.g. v2.2.0 / v2.4.0-beta.1) -> HotReplace
     let _ = fs::remove_file(env.cvchg_param_dir.join("ko_abi"));
     assert!(matches!(
@@ -9069,7 +9076,7 @@ fn test_dt_status_filter_vbatt_num_fallback_and_auto_dt_calibration() {
 #[test]
 fn test_ko_abi9_canary_recon_and_stat_compat() {
     let (base, env) = make_temp_env("ko_abi9_canary");
-    assert_eq!(EXPECTED_KO_ABI, 10);
+    assert_eq!(EXPECTED_KO_ABI, 1037);
 
     // 1. 9-col puc_stat (with orig_last_vbat) remains 100% compatible with existing 8-col consumers
     fs::write(
@@ -10671,5 +10678,179 @@ fn test_pps_55w_runtime_unlock_dt_gate_power_reconciler_and_webui() {
         Some("0")
     );
 
+    let _ = fs::remove_dir_all(base);
+}
+
+
+#[test]
+fn test_custom_curve_storage_and_device_identity() {
+    let (base, env) = make_temp_env("curve_storage");
+    let dir = env
+        .dt_root
+        .join("soc/oplus,ufcs_charge/ufcs_charge_oplus_strategy");
+    let read = || dispatch_webui(&env, &["curve_get".into()]);
+    assert_eq!(read().0, 1);
+    write_fdt_u32_arr(&dir.join("oplus,soc_range"), &[0, 20, 35, 55, 75, 85, 90]);
+    let row = [11000, 4100, 6000, 0, 30, 11000, 4560, 2000, 1, 0];
+    let high = "strategy_temp_normal_high";
+    let low = "strategy_temp_normal_low";
+    let min = dir.join("strategy_soc_range_min");
+    for bucket in ["min", "low", "mid_low"] {
+        let path = dir.join(format!("strategy_soc_range_{bucket}"));
+        write_fdt_u32_arr(&path.join(high), &row);
+        let mut second = row;
+        second[1] = 4110;
+        write_fdt_u32_arr(&path.join(low), &second);
+    }
+    let (rc, init) = read();
+    assert_eq!(rc, 0);
+    assert!(init.contains("CURVE_DATA=6000,2000,6000,2000\n"));
+    assert!(init.contains("CURVE_META=0-55-0:") && init.contains(";0-55-1:"));
+    let arg = |data: &str, k: &str| {
+        data.lines()
+            .find_map(|s| s.strip_prefix(k))
+            .unwrap()
+            .to_owned()
+    };
+    let save = |on: &str, csv: &str, old: &str| {
+        dispatch_webui(
+            &env,
+            &[
+                "curve_set".into(),
+                on.into(),
+                arg(old, "CURVE_SCHEMA="),
+                arg(old, "CURVE_REV="),
+                csv.into(),
+            ],
+        )
+    };
+    let good = "3350,1800,5600,1800";
+    for bad in [
+        "6001,1900,5000,2000",
+        "5000,5100,5000,2000",
+        "6500,2000,5000,2000",
+        "0500,500,6000,2000",
+        "3350,1800",
+        "1;echo",
+        "500,500,500,500,500",
+    ] {
+        assert_ne!(save("1", bad, &init).0, 0);
+    }
+    assert!(!env.mod_dir.join("ufcs-curve.conf").exists());
+    assert_ne!(save("2", good, &init).0, 0);
+    let (rc, set) = save("1", good, &init);
+    assert_eq!(rc, 0);
+    assert_eq!(read().1, set);
+    assert!(save("0", good, &init).1.contains("curve_stale"));
+    let mut rt = crate::curve::Runtime::default();
+    let node = env.cvchg_param_dir.join("ufcs_curve");
+    let stat = env.cvchg_param_dir.join("ufcs_curve_stat");
+    assert_eq!(rt.observe(&env, true, Some(BusMa(6000))), None);
+    fs::write(&node, "0\n").unwrap();
+    fs::write(&stat, "0 -1 0 0 -1 1\n").unwrap();
+    assert_eq!(rt.observe(&env, true, Some(BusMa(6000))), Some(BusMa(6000)));
+    assert!(rt.sync(&env, true));
+    let wire = fs::read_to_string(&node).unwrap();
+    assert!(wire.starts_with("2,11000,4100,6000,0,30,3350,11000,4560,2000,1,0,1800;"));
+    fs::write(&stat, "2 0 3350 0 0 1\n").unwrap();
+    assert_eq!(rt.observe(&env, true, Some(BusMa(6000))), Some(BusMa(3350)));
+    assert_eq!(rt.observe(&env, true, Some(BusMa(1700))), Some(BusMa(1700)));
+    assert_eq!(rt.observe(&env, true, None), Some(BusMa(0)));
+    let mut status = String::new();
+    crate::curve::append_status(&env, &mut status);
+    assert!(status.contains("CURVE_SYNC=1\n") && status.contains("CURVE_MA=3350\n"));
+    assert_eq!(rt.observe(&env, false, Some(BusMa(5000))), None);
+    assert!(rt.sync(&env, false));
+    assert_eq!(fs::read_to_string(&node).unwrap(), "0\n");
+    let off = save("0", good, &set);
+    assert_eq!(off.0, 0);
+    assert!(off.1.contains("CURVE_DATA=3350,1800,5600,1800"));
+    assert_eq!(rt.observe(&env, true, Some(BusMa(5000))), None);
+    let mut changed = row;
+    changed[4] = 10;
+    write_fdt_u32_arr(&min.join(high), &changed);
+    let reset = read().1;
+    assert!(reset.contains("CURVE_VALID=0\n") && reset.contains("CURVE_ENABLED=0\n"));
+    assert_ne!(save("1", good, &off.1).0, 0);
+    write_fdt_u32_arr(&min.join("strategy_temp_warm"), &changed);
+    assert!(!read().1.contains("4100,6000,10,"));
+    fs::write(dir.join("status"), "disabled\0").unwrap();
+    assert_eq!(read().0, 1);
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn test_custom_curve_voters_and_clock() {
+    use crate::control::{ControlOut, StartupObs};
+    use crate::curve::vote_limit;
+    let step = "UFCS_CURR: STEP_VOTER: en=1 v=3350\n";
+    assert_eq!(vote_limit(step), Some(BusMa(3350)));
+    assert_eq!(
+        vote_limit(&format!("{step}UFCS_CURR: BCC_VOTER: en=1 v=1600")),
+        Some(BusMa(1600))
+    );
+    assert_eq!(
+        vote_limit(&format!("{step}UFCS_CURR: IBUS_OVER_VOTER: en=1 v=0")),
+        Some(BusMa(0))
+    );
+    assert_eq!(
+        vote_limit(&format!("{step}UFCS_CURR: DEBUG_FORCE_CLIENT: en=1 v=750")),
+        Some(BusMa(3350))
+    );
+    assert_eq!(vote_limit("UFCS_CURR: STEP_VOTER: en=0 v=3350"), None);
+    assert_eq!(
+        vote_limit(&format!("{step}UFCS_CURR: BCC_VOTER: en=1 v=bad")),
+        None
+    );
+    let (base, env) = make_temp_env("curve_clock");
+    let mut ctl = Controller::new(env);
+    let eng = &mut ctl.engine;
+    let _ = eng.init_session(&StartupObs {
+        now_ms: 1000,
+        dry_run: false,
+        cvchg_loaded: true,
+        init_temp: Some(330),
+        ht_hold_exists: false,
+        plc_on: false,
+        plc_status: "0".to_string(),
+        warm_stat: None,
+        svooc_stat: None,
+    });
+    let mut obs = TickObs {
+        now_ms: 2000,
+        adapter_power: 100_000,
+        cpa_power: 100_000,
+        curve_limit: Some(BusMa(3350)),
+        batt: Some(BatteryLog {
+            charge_type: 15,
+            wired_online: 1,
+            wired_vbus_mv: 9200,
+            ui_soc: 35,
+            vbat_mv: 4100,
+            ibat_ma: 8000,
+            batt_temp: 330,
+            ..Default::default()
+        }),
+        ..TickObs::default()
+    };
+    for tick in 2..45 {
+        obs.now_ms = tick * 1000;
+        let out = eng.step_tick(&obs);
+        assert!(out.hw.hooks.curve, "tick {tick}: {:?}", out.hw.control);
+        assert!(matches!(out.hw.control,ControlOut::Active{bus_ma,..} if bus_ma<=3350));
+    }
+    obs.now_ms = 45000;
+    obs.curve_limit = Some(BusMa(725));
+    assert!(matches!(eng.step_tick(&obs).hw.control,ControlOut::Active{bus_ma,..} if bus_ma<=700));
+    obs.curve_limit = Some(BusMa(0));
+    obs.now_ms += 1000;
+    let stop = eng.step_tick(&obs);
+    assert!(!stop.hw.hooks.curve);
+    assert!(matches!(stop.hw.control, ControlOut::Released { .. }));
+    obs.curve_limit = None;
+    obs.now_ms += 1000;
+    obs.batt.as_mut().unwrap().charge_type = 8;
+    assert!(!eng.step_tick(&obs).hw.hooks.curve);
+    drop(ctl);
     let _ = fs::remove_dir_all(base);
 }

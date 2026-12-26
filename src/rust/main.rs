@@ -6,6 +6,7 @@ mod adv_info;
 mod bundle;
 mod config;
 mod control;
+mod curve;
 mod device;
 mod netlink;
 mod power;

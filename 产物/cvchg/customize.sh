@@ -27,6 +27,13 @@ fi
 _kept_conf=0
 _modpath_norm=${MODPATH%/}
 if [ -n "$_modpath_norm" ] && [ "$_modpath_norm" != "/data/adb/modules/cvchg" ]; then
+    if [ -f /data/adb/modules/cvchg/ufcs-curve.conf ] && [ ! -L /data/adb/modules/cvchg/ufcs-curve.conf ]; then
+        cp /data/adb/modules/cvchg/ufcs-curve.conf "$MODPATH/ufcs-curve.conf" || abort "无法保留 UFCS 曲线"
+        set_perm "$MODPATH/ufcs-curve.conf" 0 0 0600
+    fi
+    if [ -f /data/adb/modules/cvchg/disable ]; then
+        touch "$MODPATH/disable" || abort "无法保留禁用状态"
+    fi
     if [ -f /data/adb/modules/cvchg/cvchg.conf ]; then
         ui_print "- 保留已有配置: cvchg.conf"
         cp -af /data/adb/modules/cvchg/cvchg.conf "$MODPATH/cvchg.conf"
