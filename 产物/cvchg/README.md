@@ -1,10 +1,19 @@
 # 恒压充电控制模块 `cvchg`（KernelSU / Magisk）
 
-- **当前版本**：`v2.4.3`（`versionCode=153`）
+- **当前版本**：`v2.4.4-beta.2-curve.1`（`versionCode=156`）
 - **适用环境**：欧加系（一加 / OPPO / 真我）搭载 `oplus_chg_v2` + `/proc/oplus-votable` 的高通与联发科（天玑 9300–9600）设备（ColorOS / OxygenOS / realme UI，KernelSU & Magisk），以运行时 DT + sysfs 全自动标定替代静态机型表（覆盖高通与天玑全系新老机型）与 5 世代 GKI KMI 内核模块自动路由。
 - **工作原理**：零依赖 Rust 静态统一主控（`bin/cvchg`）+ 轻量运行期可逆内核模块（`bin/ko/<kmi>.ko`），不刷分区、不改 `dtbo`、不修改原厂驱动镜像。
 
 ---
+
+## UFCS 自定义电流曲线
+
+本分支基于上游 `v2.4.4-beta.2`。与上游共用 `id=cvchg`，覆盖安装会替换现有版本。曲线分支未启用上游的在线更新源。升级时会保留已有的 `ufcs-curve.conf` 与模块禁用状态。全新安装的曲线开关默认关闭。
+
+1. 打开 **调参 → UFCS 自定义电流曲线 → 编辑曲线**。选择接电时的电量范围和常温区间。设备树中内容完全相同的表共享一份设置。分组用于选择原厂表，充电过程仍由驱动换档。
+2. 单独改一档或批量填写。档号从 0 开始，电流下限为 500 mA，步进 50 mA，后档不能高于前档。界面逐档显示可填上限。完整匹配原曲线版 21 / 22 档模板时沿用其上限，其他已识别表只允许维持或降低原值。自定义电流功能沿用原厂换档计时，原有电压阶梯开关单独生效。
+3. 点 **保存曲线** 后再按需开启开关。开关只使用已保存的设置，关闭后保留电流配置。恢复原厂会先改动草稿，保存后写入配置。设备树变动或旧配置失效时需要重新核对。旧版无表标记的配置，仅在八张模板全部一致时读取。
+4. **已配置** 说明设置已保存，**已加载** 说明内核已接收曲线，**已匹配** 说明最近一次回调识别到对应的表和档位。目标电流和实际总线电流可能不同，仍受其他有效限流影响。只有 UFCS 协议、匹配的 KMI 和通过布局校验的回调才能应用。SVOOC、PPS 和普通 USB 不使用这份曲线。
 
 ## 核心行为
 
@@ -29,7 +38,7 @@
    - **过压锁存与高电量静置恢复**：`FAILSAFE=4575 mV` 累计 `FAILSAFE_HOLD_TICKS=3` 拍（极端过压 `>= min(FAILSAFE+25, 4610) mV` 瞬锁）锁存 `CHG_DISABLE=1`；除低温压降 `< FAILSAFE_RECOVER_MV` 或拔线外，支持静置无流 `calm_ocv`（`<= warn_zone - 60 mV` 满 5s 降额复充）及高电量 30s 静置交还原厂兜底，杜绝高 SOC 死锁；单次会话连续 2 次触发自动进入原厂熔断交还。
    - **`CV_ONLY`、高 SOC 粗调超前限幅、`TIMER_RESET`（20s 稳态峰值 + 相对门槛）与 `BUS_DROP`**：高 SOC 粗调受实时实测电流超前余量约束防冲顶；`TIMER_RESET` 按协议分流（UFCS 走 `mmi_chg` 脉冲并隔离 `VOOC_DISABLE`；AP-SVOOC 走 `VOOC_DISABLE=1->0` 软退栈重握手并双禁 `UFCS_DISABLE`+`PPS_DISABLE`，含 40s/60s 恢复校验与失败熔断交还，禁止 PPS），并增强瞬时 `wired_online=0` 抗抖。
 
-4. **内核辅助 `cvchg.ko`（`ko_abi=9`）**
+4. **内核辅助 `cvchg.ko`（`ko_abi=1037`）**
    - **`vote` kprobe（`full_hook` + SVOOC 满充票协同）**：严格按 `votable->name` 白名单过滤，`full_hook=1` 仅拦截 `PPS_DISABLE` / `PPS_NOT_ALLOW` / `UFCS_DISABLE` / `UFCS_NOT_ALLOW` 下的 `CHG_FULL_VOTER`（`en=0`）、`CHG_FULL_COOL_VOTER` 与 `CHG_FULL_WARM_VOTER`（`en=0, val=0`）；`svooc_full_hook=1` 独立扩展至 `VOOC_DISABLE` / `VOOC_NOT_ALLOW`，防止提前满充锁死退回 5V。
    - **`puc_strategy_get_data` kprobe（`ladder_hook`）**：通过 `puc2_strategy_register` 自动锚点定位函数与结构偏移，先校验整表再双向热同步改写末档 `target_vbat`，关钩子或卸载时恢复原值；校验或表满 fail-closed 停写（状态见 `puc_stat`）。
    - **WARM 温区改写（`warm_hook` / `svooc_warm_hook`，统一 `44.0 → 49.5°C`）**：跨 C14–C17 自动扫描 UFCS/PPS（`monitor_work` / `normal_range` / `init+reset` + `gauge_update_work` / `pps_charge_allow_check`）与 SVOOC（VOOC/VPHY 双层）滞回指纹，四重连续字段值域校验后统一将 WARM 门槛抬至 `49.5°C`（保留原厂 `50.0/51.0°C+` `OVER_HIGH` 过温强杀），消除 `44.5°C` `SWITCH_TEMP_RANGE` 与 `43.0°C` `BATT_TEMP_VOTER` 锁 5V；关闭/高温/拔线/卸载原子恢复 `44.0°C`。
@@ -44,7 +53,7 @@
 
 ```text
 cvchg/
-├── module.prop         # 模块元信息（v2.4.3 / versionCode=153）
+├── module.prop         # 模块元信息（v2.4.4-beta.2-curve.1 / versionCode=156）
 ├── META-INF/           # Magisk / Kitsune Mask 标准安装引导（update-binary / updater-script）
 ├── customize.sh        # 安装权限设置；覆盖升级保留配置与日志（自动迁移 CAP_MAX -> UFCS_CAP_MAX），全新安装按运行时 DT+sysfs 自动标定 cvchg.conf
 ├── service.sh          # 薄包装 -> exec bin/cvchg service（开机自启守护、多 KMI 路由、ABI 热替换、cgroup 逃逸）
@@ -120,7 +129,7 @@ cvchg/
 
 ## 安装、日志与 WebUI 操作
 
-1. **安装 / 覆盖升级**：在 KernelSU 或 Magisk 管理器中刷入 `cvchg-universal-v2.4.3.zip`（或本地包 `cvchg-v2.4.3.zip`）并重启。覆盖升级自动保留已有 `cvchg.conf` 与 `logs/`（并自动迁移旧键 `CAP_MAX -> UFCS_CAP_MAX`）；全新安装自动执行 `bin/cvchg init-conf` 按当前机型运行时 DT + sysfs 自动写入安全标定配置。新机型可在 Root 终端（`#`）直接执行 `/data/adb/modules/cvchg/bin/cvchg recon`（不加双引号）一键采集脱敏侦察信息。
+1. **安装 / 覆盖升级**：在 KernelSU 或 Magisk 管理器中刷入 `cvchg-universal-v2.4.4-beta.2-curve.1.zip`（或本地包 `cvchg-v2.4.4-beta.2-curve.1.zip`）并重启。覆盖升级自动保留已有 `cvchg.conf` 与 `logs/`（并自动迁移旧键 `CAP_MAX -> UFCS_CAP_MAX`）；全新安装自动执行 `bin/cvchg init-conf` 按当前机型运行时 DT + sysfs 自动写入安全标定配置。新机型可在 Root 终端（`#`）直接执行 `/data/adb/modules/cvchg/bin/cvchg recon`（不加双引号）一键采集脱敏侦察信息。
 2. **日志与历史记录**：
    - 运行日志：`/data/adb/modules/cvchg/logs/cvchg.log`（超过 512KB 自动轮转，固定保留 3 份：`cvchg.log`、`.1`、`.2`）。
    - 会话记录：`logs/cvchg-run-<epoch>.csv`（历史会话自动压缩为 `.csv.gz` 并**永久保留**，不会自动删除；可在 WebUI 总览卡片、会话列表或详情弹窗中手动删除，正在写入的当前会话受保护禁止误删）。
