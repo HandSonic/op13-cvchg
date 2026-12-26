@@ -1097,13 +1097,15 @@ impl ControlEngine {
                 hw.hooks = DesiredHooks::default();
             } else {
                 *bus_ma = (*bus_ma).min(cap);
+                let ready = !self.write_fail && self.fetch_fail == 0 && self.batt.batt_temp <
+                    self.temp_bounds(obs.warm_stat.as_ref(), obs.svooc_stat.as_ref()).engage_max.0;
                 if let Some(a) = self.active_mut() {
                     a.target = a.target.min(BusMa(cap));
                     a.ceiling = a.ceiling.min(BusMa(cap));
                     hw.hooks.curve = hw.hooks.pdo && a.renegotiate_until_ms == 0
                         && !has_timer_reset && obs.usb_online == Some(true)
                         && obs.batt.as_ref().is_some_and(|b| b.wired_online == 1 && b.charge_type == 15)
-                        && obs.cvchg_loaded && !obs.plc_on && !self.write_fail && self.fetch_fail == 0;
+                        && obs.cvchg_loaded && !obs.plc_on && ready;
                 }
             }
         }

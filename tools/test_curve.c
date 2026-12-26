@@ -186,10 +186,13 @@ static void check_switches(void)
 	a[1][2]=1600;
 	configure("0");
 	assert(a[0][2]==5000 && a[1][2]==1600 && curve_restore_skips==1);
+	assert(curve_ops.set(wire,NULL)==-ENODEV);
+	curve_restore_skips=0; /* new load */
 	memcpy(a,orig,sizeof(a));
 	configure(wire);
 	assert(!simulate(a,2,0) && curve_match==0);
 	assert(simulate(a,0,0)==-3 && curve_match<0);
+	assert(curve_ops.set(wire,NULL)==-ENODEV);
 	configure("0");
 }
 

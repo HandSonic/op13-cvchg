@@ -680,7 +680,8 @@ impl HwReconciler {
             engine.cfg.bypass_force_buck,
         );
 
-        let do_curve = hw.hooks.curve && matches!(hw.control, ControlOut::Active { proto: FastProto::Ufcs, .. });
+        let do_curve = hw.hooks.curve
+            && matches!(hw.control, ControlOut::Active { proto: FastProto::Ufcs, .. });
         if !self.curve.sync(env, do_curve) {
             log_line("UFCS_CURVE readback failed, releasing current");
             self.clear_hooks(env, false);
@@ -1075,7 +1076,7 @@ impl Controller {
             .then_some(b)
     }
 
-    fn sample_tick_obs(&mut self) -> TickObs {
+    pub(crate) fn sample_tick_obs(&mut self) -> TickObs {
         let usb_online = match read_trimmed(&self.env.usb_online_file).as_deref() {
             Some("1") => Some(true),
             Some("0") => Some(false),

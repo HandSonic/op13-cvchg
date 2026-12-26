@@ -27,6 +27,14 @@ static unsigned long curve_rows;
 static u32 curve_changed;
 static bool curve_on;
 
+/* Skip further writes after a failed restoration. Userspace exposes the count
+ * and must not present a partially restored table as a successful update. */
+static bool curve_ready(void)
+{
+	return READ_ONCE(puc_kp_ok) && curve_layout_ok &&
+	       !atomic_read(&puc_poisoned) && !READ_ONCE(curve_restore_skips);
+}
+
 static int curve_num(const char **p, u16 *out)
 {
 	const char *s = *p;
@@ -189,16 +197,22 @@ static void curve_clear_match(unsigned long rows, u32 n)
 	puc_unlock(flags);
 }
 
-static void curve_commit(int next)
+static int curve_commit(int next)
 {
 	unsigned long flags;
 
 	puc_lock(&flags);
 	curve_restore_locked(true);
+	if (next >= 0 && !curve_ready()) {
+		WRITE_ONCE(curve_on, false);
+		puc_unlock(flags);
+		return -ENODEV;
+	}
 	if (next >= 0)
 		curve_slot = next;
 	WRITE_ONCE(curve_on, next >= 0);
 	puc_unlock(flags);
+	return 0;
 }
 
 static void curve_update(unsigned long puc, unsigned long desc, unsigned long rows, u32 n)
@@ -225,6 +239,8 @@ static void curve_update(unsigned long puc, unsigned long desc, unsigned long ro
 		goto clear;
 	if (curve_match >= 0 && curve_rows != rows)
 		curve_restore_locked(true);
+	if (!curve_ready())
+		goto clear;
 	for (id = 0; id < b->count; id++) {
 		const struct curve_table *t = &b->tables[id];
 		const struct curve_row *r = b->row + t->first;
@@ -275,12 +291,11 @@ static int curve_set(const char *s, const struct kernel_param *kp)
 		curve_commit(-1);
 		return 0;
 	}
-	if (!puc_kp_ok || atomic_read(&puc_poisoned) || !curve_layout_ok)
+	if (!curve_ready())
 		return -ENODEV;
 	if (curve_parse(s, &curve_banks[next]))
 		return -EINVAL;
-	curve_commit(next);
-	return 0;
+	return curve_commit(next);
 }
 
 static int curve_get(char *buf, const struct kernel_param *kp)
@@ -305,7 +320,7 @@ static int curve_stat_get(char *buf, const struct kernel_param *kp)
 	id = curve_match;
 	level = curve_level;
 	skip = curve_restore_skips;
-	ready = puc_kp_ok && curve_layout_ok && !atomic_read(&puc_poisoned);
+	ready = curve_ready();
 	if (id >= 0) {
 		const struct curve_bank *b = &curve_banks[curve_slot];
 		const struct curve_table *t = &b->tables[id];

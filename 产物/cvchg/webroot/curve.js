@@ -98,7 +98,9 @@
         d.CURVE_ENABLED !== "1" || d.CHARGE_TYPE !== "15" || d.WIRED_ONLINE !== "1") return -1;
     if (!/^\d+$/.test(d.CURVE_INDEX) || !/^\d+$/.test(d.CURVE_LEVEL)) return -1;
     const id=Number(d.CURVE_INDEX), t=tables[id];
-    return t && String(t.size)===d.CURVE_ROWS && Number(d.CURVE_LEVEL)<t.size ? id : -1;
+    return t && String(t.size)===d.CURVE_ROWS && Number(d.CURVE_LEVEL)<t.size &&
+      /^\d+$/.test(d.CURVE_MA) && +d.CURVE_MA>=500 && +d.CURVE_MA<=t.rows[+d.CURVE_LEVEL].max &&
+      +d.CURVE_MA%50===0 ? id : -1;
   }
 
   function describe(d) {
@@ -174,8 +176,11 @@
     function status(data) {
       live = data;
       describeLive();
-      if (!busy && saved && data.CURVE_REV && data.CURVE_REV !== saved.revision)
+      if (!busy && saved && data.CURVE_REV && data.CURVE_REV !== saved.revision) {
+        el("Switch").disabled=true;
+        el("Save").disabled=true;
         notify("配置已在别处更新，请重新读取后再操作。");
+      }
     }
 
     function option(id,title,choose) {
@@ -402,10 +407,7 @@
     el("Expand").onclick = () => {
       if(!saved) { load(true); return; }
       expanded = !expanded;
-      if (expanded) {
-        inspected = true;
-
-      }
+      if (expanded) inspected=true;
       controls();
     };
     el("Reload").onclick = () => {

@@ -18,8 +18,6 @@
 .curve-status .mini-tag { flex: none; padding: 4px 8px; }
 .curve-toolbar { justify-content: space-between; min-height: 39px; flex-wrap: wrap; }
 .curve-toolbar strong { color: var(--coui-text); font-size: 13px; }
-.curve-toolbar .coui-text-btn:first-child { margin-left: -6px; }
-.curve-toolbar .coui-text-btn:last-child { margin-right: -6px; }
 .ufcs-curve .changed { color: var(--coui-primary); font-weight: 600; }
 #curveEditor {
   border-top: 1px solid var(--coui-divider);
@@ -151,7 +149,7 @@
 .ufcs-curve #curveLayout {margin:6px 0 0;color:var(--coui-text-sec)}
 .ufcs-curve #curveLayout.changed {color:var(--coui-amber)}
 .ufcs-curve .curve-toolbar {min-width:0}
-.ufcs-curve .curve-toolbar .coui-text-btn {font-size:13px;padding:4px 6px}
+.ufcs-curve .curve-toolbar .coui-text-btn {font-size:13px;padding:4px 0}
 .ufcs-curve .curve-batch .coui-pill-btn {padding:6px 9px}
 .ufcs-curve #curveLabel {overflow-wrap:anywhere}
 .ufcs-curve .curve-scroll {overscroll-behavior:contain}

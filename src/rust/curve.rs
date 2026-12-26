@@ -419,12 +419,15 @@ pub struct Runtime {
     cached: String,
     wire: Option<String>,
     acknowledged: bool,
+    observed_clear: bool,
     pub limit: Option<BusMa>,
 }
 
 impl Runtime {
     pub fn observe(&mut self, env: &SysEnv, ufcs: bool, vote: Option<BusMa>) -> Option<BusMa> {
         self.limit = None;
+        self.acknowledged = false;
+        self.observed_clear = false;
         if !ufcs || env.dry_run || env.mod_dir.join("disable").exists() {
             return None;
         }
@@ -441,11 +444,9 @@ impl Runtime {
             }
         }
         let wire = self.wire.as_ref()?;
-        let state = State::sample(env)?;
-        if !state.ready || state.skips != 0 {
-            return None;
-        }
+        let state = State::sample(env).filter(|v| v.ready && v.skips == 0)?;
         let current = read_trimmed(&env.cvchg_param_dir.join("ufcs_curve"))?;
+        self.observed_clear = current == "0";
         self.acknowledged = current == *wire;
         // A missing or malformed active vote must not be replaced by a forced high current.
         let mut bound = vote.unwrap_or(BusMa(0));
@@ -464,7 +465,7 @@ impl Runtime {
         if !allow {
             self.acknowledged = false;
             self.limit = None;
-            if !path.exists() {
+            if std::mem::take(&mut self.observed_clear) || !path.exists() {
                 return true;
             }
             if read_trimmed(&path).as_deref() == Some("0") {
@@ -475,6 +476,7 @@ impl Runtime {
         let Some(wire) = self.wire.as_deref() else {
             return false;
         };
+        self.observed_clear = false;
         if !self.acknowledged {
             self.acknowledged = store_verified(&path, wire);
         }

@@ -10868,3 +10868,132 @@ fn test_custom_curve_voters_and_clock() {
     drop(ctl);
     let _ = fs::remove_dir_all(base);
 }
+
+#[test]
+fn test_curve_end_to_end_reconcile_and_hot_reload() {
+    use crate::control::{ControlOut, StartupObs, TickOutput};
+    let (base, env) = make_temp_env("curve_end_to_end");
+    let dir = env
+        .dt_root
+        .join("soc/oplus,ufcs_charge/ufcs_charge_oplus_strategy");
+    write_fdt_u32_arr(&dir.join("oplus,soc_range"), &[0, 20, 35, 55, 75, 85, 90]);
+    write_fdt_u32_arr(
+        &dir.join("strategy_soc_range_low/strategy_temp_normal_high"),
+        &[11000, 4110, 6000, 0, 30, 11000, 4560, 2000, 1, 0],
+    );
+    let node = env.cvchg_param_dir.join("ufcs_curve");
+    let stat = env.cvchg_param_dir.join("ufcs_curve_stat");
+    let votes = env.vot_dir.join("UFCS_CURR");
+    let save = |flag: &str, csv: &str| {
+        let (code, reply) = dispatch_webui(&env, &["curve_get".into()]);
+        assert_eq!(code, 0);
+        let find = |k: &str| {
+            reply
+                .lines()
+                .find_map(|l| l.strip_prefix(k))
+                .unwrap()
+                .to_owned()
+        };
+        let (code, reply) = dispatch_webui(
+            &env,
+            &[
+                "curve_set".into(),
+                flag.into(),
+                find("CURVE_SCHEMA="),
+                find("CURVE_REV="),
+                csv.into(),
+            ],
+        );
+        assert_eq!(code, 0, "{reply}");
+    };
+    fs::write(&node, "0\n").unwrap();
+    fs::write(&stat, "0 -1 0 0 -1 1\n").unwrap();
+    fs::write(
+        votes.join("status"),
+        "UFCS_CURR: STEP_VOTER: en=1 v=6000\nUFCS_CURR: effective=STEP_VOTER type=Min v=6000\n",
+    )
+    .unwrap();
+    let mut ctl = Controller::new(env.clone());
+    let (hw, _) = ctl.engine.init_session(&StartupObs {
+        now_ms: 1000,
+        dry_run: false,
+        cvchg_loaded: true,
+        init_temp: Some(325),
+        ht_hold_exists: false,
+        plc_on: false,
+        plc_status: "2".into(),
+        warm_stat: None,
+        svooc_stat: None,
+    });
+    ctl.apply_tick_output(TickOutput {
+        hw,
+        events: Vec::new(),
+        sleep_ms: 0,
+        exit_code: None,
+    });
+    let tick = |ctl: &mut Controller, n: u64| {
+        let mut obs = ctl.sample_tick_obs();
+        obs.now_ms = n * 1000;
+        let out = ctl.engine.step_tick(&obs);
+        let ctl_out = out.hw.control;
+        ctl.apply_tick_output(out);
+        ctl_out
+    };
+    let read = |p: &std::path::Path| crate::sys::read_trimmed(p).unwrap();
+    let force = || crate::sys::read_num_val(&votes.join("force_val"));
+    save("0", "3350,1800");
+    tick(&mut ctl, 2);
+    assert_eq!(read(&node), "0");
+    save("1", "3350,1800");
+    assert!(matches!(
+        tick(&mut ctl, 3),
+        ControlOut::Active {
+            proto: FastProto::Ufcs,
+            ..
+        }
+    ));
+    assert_eq!(
+        read(&node),
+        "2,11000,4110,6000,0,30,3350,11000,4560,2000,1,0,1800"
+    );
+    fs::write(&stat, "2 0 3350 0 0 1\n").unwrap();
+    tick(&mut ctl, 4);
+    assert!(force() > 0 && force() <= 3350);
+    fs::write(
+        votes.join("status"),
+        "UFCS_CURR: STEP_VOTER: en=1 v=3350\nUFCS_CURR: BCC_VOTER: en=1 v=1600\n",
+    )
+    .unwrap();
+    tick(&mut ctl, 5);
+    assert!(force() > 0 && force() <= 1600);
+    let (_, reply) = dispatch_webui(&env, &["status".into()]);
+    assert!(reply.contains("CURVE_ACTIVE=1\nCURVE_SYNC=1\n"));
+    assert!(reply.contains("CURVE_LEVEL=0\nCURVE_MA=3350\n"));
+    save("0", "3350,1800");
+    tick(&mut ctl, 6);
+    assert_eq!(read(&node), "0");
+    save("1", "3150,1600");
+    tick(&mut ctl, 7);
+    assert!(read(&node).ends_with(",1600"));
+    fs::write(
+        votes.join("status"),
+        "UFCS_CURR: STEP_VOTER: en=1 v=3150\nUFCS_CURR: BCC_VOTER: en=1 v=0\n",
+    )
+    .unwrap();
+    tick(&mut ctl, 8);
+    assert_eq!(read(&node), "0");
+    assert_eq!(read(&votes.join("force_active")), "0");
+    fs::write(votes.join("status"), "UFCS_CURR: STEP_VOTER: en=1 v=3150\n").unwrap();
+    tick(&mut ctl, 9);
+    assert!(read(&node).ends_with(",1600"));
+    fs::write(
+        &env.content_file,
+        ",350,340,4100,4100,-4000,50,50,1,8,0,4000,9400,50,1,4540,6000,3000,1,98,3800,5900\n",
+    )
+    .unwrap();
+    tick(&mut ctl, 10);
+    assert_eq!(read(&node), "0");
+    assert_eq!(read(&votes.join("force_active")), "0");
+    drop(ctl);
+    let _ = fs::remove_dir_all(base);
+}
