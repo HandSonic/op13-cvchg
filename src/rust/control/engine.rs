@@ -1102,7 +1102,8 @@ impl ControlEngine {
                     a.ceiling = a.ceiling.min(BusMa(cap));
                     hw.hooks.curve = hw.hooks.pdo && a.renegotiate_until_ms == 0
                         && !has_timer_reset && obs.usb_online == Some(true)
-                        && obs.batt.is_some() && obs.cvchg_loaded && !obs.plc_on;
+                        && obs.batt.as_ref().is_some_and(|b| b.wired_online == 1 && b.charge_type == 15)
+                        && obs.cvchg_loaded && !obs.plc_on && !self.write_fail && self.fetch_fail == 0;
                 }
             }
         }
@@ -2600,9 +2601,7 @@ impl ControlEngine {
                 || self.batt.batt_temp < 430;
             let tr_latched = self.session.is_tr_latched(a.proto);
             let mut tr = None;
-            // A deliberate low-current plateau is not adapter throttling.
             let tr_ok = self.cfg.timer_reset_enable == 1
-                && !(a.proto == FastProto::Ufcs && obs.curve_limit.is_some())
                 && supports_tr
                 && !tr_latched
                 && !hw_fault_active
@@ -2621,7 +2620,11 @@ impl ControlEngine {
                 tr = Some("timeout180m");
             } else if a.tr_throttle.step(TrThrottleObs {
                 now_ms: now,
-                eligible: tr_ok && elapsed >= min_ms,
+                // Keep the normal reset policy, but do not diagnose a deliberate
+                // profile plateau as a throttled adapter.
+                eligible: tr_ok && elapsed >= min_ms
+                    && !(a.proto == FastProto::Ufcs
+                        && obs.curve_limit.is_some_and(|m| m.0 < eff_cap)),
                 v_high,
                 discharging: self.batt.discharging,
                 cap: BusMa(eff_cap),

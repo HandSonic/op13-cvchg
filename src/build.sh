@@ -476,6 +476,7 @@ if [ "$DO_PACK" = "1" ]; then
     }
     if [ -f "$MODPKG/webroot/app.js" ] && command -v node >/dev/null 2>&1; then
         node -c "$MODPKG/webroot/app.js"
+        node -c "$MODPKG/webroot/curve.js"
     fi
     VER="$(awk -F= '$1=="version"{print $2; exit}' "$MODPKG/module.prop" 2>/dev/null | tr -d '\r[:space:]')"
     [ -n "$VER" ] || { echo "错误: 无法从 module.prop 解析 version" >&2; exit 1; }

@@ -1605,6 +1605,7 @@
     if (d.CFG_CELL_SERIES !== "1" && d.CFG_CELL_SERIES !== "2") d.CFG_CELL_SERIES = "0";
 
     state.status = d;
+    if (curves) curves.status(d);
     syncPolicyConstraints(d);
     var ctx = {
       isHt: d.CTL_PHASE === "high_temp" || d.HT_HOLD === "1",
@@ -3736,6 +3737,37 @@
   var TAB_IDS = ["tab-overview", "tab-tuning", "tab-diag"];
   var curIdx = 0;
 
+  // The independent editor uses the same root bridge, queue and stale-poll guard.
+  async function curveCommand(args) {
+    var result = await execAsync(sh(args));
+    var data = parseKV(result.out);
+    if (!isCmdOk(result, data)) {
+      var reason = {
+        curve_unsupported: "当前设备没有可安全匹配的 UFCS 常温表，原控制逻辑不受影响。",
+        curve_stale: "配置已在别处更新，请重新读取。",
+        curve_invalid: "电流值或设备曲线已变化，请核对后重新读取。",
+        curve_save_failed: "配置保存或回读失败。",
+        lock_busy: "正在写入其他设置，请稍后重试。"
+      };
+      throw new Error(reason[data.CODE] || "曲线接口未就绪，请确认安装的是曲线版。");
+    }
+    return data;
+  }
+
+  var curves = typeof window.createCurveEditor === "function" && $("curveCard") ?
+    window.createCurveEditor({
+      read: function () { return curveCommand("curve_get"); },
+      write: function (on, csv, schema, revision) {
+        if (typeof on !== "boolean" || !/^\d{3,5}(,\d{3,5}){0,127}$/.test(csv) ||
+            !/^[a-f0-9]{16}$/.test(schema) || !/^[a-f0-9]{16}$/.test(revision))
+          return Promise.reject(new Error("曲线参数无效"));
+        mutationGen++;
+        return curveCommand("curve_set " + (on ? 1 : 0) + " " + schema + " " + revision + " " + csv);
+      },
+      refresh: function () { return loadStatus(true); },
+      enqueue: enqueueMutation, confirm: openModal, toast: toast
+    }) : null;
+
   function applyTab(i) {
     i = Math.max(0, Math.min(TAB_NAMES.length - 1, i));
     curIdx = i;
@@ -3756,6 +3788,7 @@
       navs[j].setAttribute("aria-selected", active ? "true" : "false");
     }
     state.tab = tab;
+    if (tab === "tuning" && curves) curves.load();
     if (tab === "overview") {
       maybeSyncAdvInfo(false);
       if (!state.csvLoaded) {
@@ -3907,7 +3940,7 @@
     (function bindDirtyDelegation() {
       var panel = $("tab-tuning");
       if (!panel) return;
-      function syncDirty() { setDirty(isFormDirty()); }
+      function syncDirty(event) { if (!event.target.closest("#curveCard")) setDirty(isFormDirty()); }
       panel.addEventListener("input", syncDirty, true);
       panel.addEventListener("change", syncDirty, true);
     })();

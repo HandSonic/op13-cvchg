@@ -16,6 +16,7 @@
   <script>try{var _t=localStorage.getItem("cvchg_theme");if(_t==="dark"||_t==="light")document.documentElement.setAttribute("data-theme",_t);}catch(e){}</script>
   <link rel="stylesheet" href="https://mui.kernelsu.org/internal/insets.css">
   <link rel="stylesheet" href="style.css?v=110">
+  <link rel="stylesheet" href="curve.css?v=1">
 </head>
 <body>
   <div class="busybar" id="busyBar" hidden><span></span></div>
@@ -323,6 +324,73 @@
               <div class="switch-desc" id="pps55wDesc">免刷 DTBO 对齐原厂 55W 电芯过流红线（保留过流保护，3A 线自动守 33W；状态栏可能仍显示 33W）</div>
             </div>
             <button class="coui-switch-btn" id="pps55wSwitch" type="button" role="switch" aria-checked="false"><span class="coui-switch-thumb"></span></button>
+          </div>
+        </section>
+
+        <section class="coui-card ufcs-curve" id="curveCard" aria-labelledby="curveTitle">
+          <div class="card-head">
+            <div>
+              <h2 id="curveTitle">UFCS 自定义电流曲线</h2>
+              <p>开关只控制已保存的曲线，关闭后保留设置。换档电压和计时沿用原控制逻辑。</p>
+            </div>
+            <button class="coui-switch-btn" id="curveSwitch" type="button" role="switch" aria-checked="false" aria-labelledby="curveTitle" disabled><span class="coui-switch-thumb"></span></button>
+          </div>
+          <div class="curve-status">
+            <span class="mini-tag gray" id="curvePill" role="status">读取中</span>
+            <span id="curveLive"></span>
+          </div>
+          <p id="curveLayout" hidden></p>
+          <div class="curve-toolbar">
+            <span id="curveDraftInfo">等待设备曲线</span>
+            <button class="coui-text-btn" id="curveExpand" type="button" aria-expanded="false" aria-controls="curveEditor">编辑曲线</button>
+          </div>
+          <p id="curveMessage" role="alert" hidden></p>
+          <div id="curveEditor" hidden>
+            <fieldset id="curveFields" disabled>
+              <legend>接电时的电量范围</legend>
+              <div class="curve-options" id="curveSoc" role="group" aria-label="接电时的电量范围"></div>
+              <div class="curve-options" id="curveTemp" role="group" aria-label="常温区间"></div>
+              <div class="curve-toolbar">
+                <strong id="curveLabel"></strong>
+                <button type="button" class="coui-text-btn" id="curveMatch" hidden>查看匹配表</button>
+              </div>
+              <figure>
+                <svg viewBox="0 0 300 100" id="curvePlot" role="img" aria-label="按档位排列的电流预览"></svg>
+                <figcaption><span>原厂</span><span id="curveLegend">设定</span><span>横轴为档位</span></figcaption>
+              </figure>
+              <p id="curveHelp">每档以 50 mA 为步进，下限 500 mA。后档不能高于前档。电压与计时只读，0 秒表示无定时换档。</p>
+              <details id="curveBatch">
+                <summary>批量填写当前表</summary>
+                <div class="curve-batch">
+                  <label>起始档<input id="curveFrom" type="text" inputmode="numeric" autocomplete="off"></label>
+                  <label>结束档<input id="curveTo" type="text" inputmode="numeric" autocomplete="off"></label>
+                  <label>电流 mA<input id="curveFillMa" type="text" inputmode="numeric" autocomplete="off"></label>
+                  <button class="coui-pill-btn" type="button" id="curveFill">填入</button>
+                </div>
+              </details>
+              <p id="curveLimit" aria-live="polite"></p>
+              <div class="curve-scroll">
+                <table aria-labelledby="curveLabel">
+                  <thead>
+                    <tr><th>档位</th><th>单芯<br>mV</th><th>计时<br>秒</th><th>原厂<br>mA</th><th>设定<br>mA</th></tr>
+                  </thead>
+                  <tbody id="curveRows"></tbody>
+                </table>
+              </div>
+              <button class="coui-text-btn" type="button" id="curveIssue" aria-live="polite" hidden></button>
+              <div class="curve-toolbar">
+                <button class="coui-text-btn" type="button" id="curveReset">本表恢复原厂</button>
+                <button class="coui-text-btn" type="button" id="curveResetAll">全部恢复原厂</button>
+              </div>
+              <div class="curve-actions">
+                <button class="coui-pill-btn" type="button" id="curveDiscard">撤销修改</button>
+                <button class="coui-primary-btn" type="button" id="curveSave">保存曲线</button>
+              </div>
+            </fieldset>
+            <div class="curve-toolbar">
+              <span>曲线单独保存，实际电流以设备为准。</span>
+              <button class="coui-text-btn" type="button" id="curveReload">重新读取</button>
+            </div>
           </div>
         </section>
 
@@ -912,6 +980,7 @@
   </div>
 
   <div class="coui-toast" id="toast" role="status" aria-live="polite" hidden></div>
-  <script src="app.js?v=107"></script>
+  <script src="curve.js?v=1"></script>
+  <script src="app.js?v=curve1-107"></script>
 </body>
 </html>
