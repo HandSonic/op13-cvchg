@@ -211,7 +211,7 @@ fn err_out(code: &str, detail: Option<&str>) -> String {
     s
 }
 
-pub fn cmd_status(env: &SysEnv) -> String {
+pub fn cmd_status(env: &SysEnv, include_curve: bool) -> String {
     let mod_ver = read_module_version(env);
     let (cfg, policy) = load_config_and_policy(env);
     let night_active = cfg.night_thermal_enable == 1
@@ -655,8 +655,11 @@ pub fn cmd_status(env: &SysEnv) -> String {
     out.push_str(&format!("KMI_KEY={}\n", policy.kmi_key));
     out.push_str(&format!("PROFILE_MATCH={}\n", policy.profile_label));
     out.push_str(&format!("BATT_LOG_OK={}\n", batt_log_ok));
-    crate::curve::append_status(env, &mut out);
-    out.push_str(&format!("CURVE_LIMIT={}\n", curve_limit));
+    // Overview and history polls do not need the device-local UFCS catalog.
+    if include_curve {
+        crate::curve::append_status(env, &mut out);
+        out.push_str(&format!("CURVE_LIMIT={}\n", curve_limit));
+    }
     out.push_str(&format!("MOD_DISABLED={}\n", mod_dis));
     out.push_str(&format!("SVC_PID={}\n", pids.svc_pid));
     out.push_str(&format!("ZW_PID={}\n", pids.ctl_pid));
@@ -1801,7 +1804,7 @@ pub fn dispatch_webui(env: &SysEnv, args: &[String]) -> (i32, String) {
     match sub {
         "curve_get" if rest.is_empty() => crate::curve::command(env, None),
         "curve_set" => crate::curve::command(env, Some(rest)),
-        "status" => (0, cmd_status(env)),
+        "status" => (0, cmd_status(env, !matches!(rest, [mode] if mode == "brief"))),
         "nodes" => (0, cmd_nodes(env)),
         "adv_info" => {
             let refresh = rest.first().map(|s| s.as_str()) == Some("refresh");

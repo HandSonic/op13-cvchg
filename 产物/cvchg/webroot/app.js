@@ -1605,7 +1605,7 @@
     if (d.CFG_CELL_SERIES !== "1" && d.CFG_CELL_SERIES !== "2") d.CFG_CELL_SERIES = "0";
 
     state.status = d;
-    if (curves) curves.status(d);
+    if (curves && d.CURVE_REV) curves.status(d);
     syncPolicyConstraints(d);
     var ctx = {
       isHt: d.CTL_PHASE === "high_temp" || d.HT_HOLD === "1",
@@ -2154,7 +2154,7 @@
     var myStatusGen = ++statusGen;
     var startMutGen = mutationGen;
     try {
-      var res = await execAsync(sh("status"));
+      var res = await execAsync(sh(state.tab === "tuning" ? "status" : "status brief"));
       if (myStatusGen !== statusGen || startMutGen !== mutationGen) return;
       var kv = parseKV(res.out);
       if (isCmdOk(res, kv)) {
@@ -3788,7 +3788,10 @@
       navs[j].setAttribute("aria-selected", active ? "true" : "false");
     }
     state.tab = tab;
-    if (tab === "tuning" && curves) curves.load();
+    if (tab === "tuning" && curves) {
+      curves.load();
+      loadStatus(true);
+    }
     if (tab === "overview") {
       maybeSyncAdvInfo(false);
       if (!state.csvLoaded) {

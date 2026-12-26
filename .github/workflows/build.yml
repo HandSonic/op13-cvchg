@@ -32,6 +32,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Test the packaged UFCS editor on synthetic profiles
+        run: node --test tools/curve-ui.test.mjs
+
       - name: Test current overlay and voltage hooks on synthetic tables
         run: bash tools/test_curve.sh
 
@@ -389,8 +392,8 @@ jobs:
             PRERELEASE_ARGS=(--prerelease)
           fi
           DEPLOY_UPDATE_FEED=false
-          # Deploy stable releases automatically; allow v2.4.4-beta.2 once for end-to-end updateJson verification.
-          if [ "$IS_PRERELEASE" = "false" ] || [ "$TAG" = "v2.4.4-beta.2" ]; then
+          # The upstream update feed must never be deployed from a fork.
+          if [ "$GITHUB_REPOSITORY" = "aapplle/op13-cvchg" ] && { [ "$IS_PRERELEASE" = "false" ] || [ "$TAG" = "v2.4.4-beta.2" ]; }; then
             DEPLOY_UPDATE_FEED=true
           fi
           echo "DEPLOY_UPDATE_FEED=$DEPLOY_UPDATE_FEED"

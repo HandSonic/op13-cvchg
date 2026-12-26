@@ -148,7 +148,7 @@
     const el = id => document.getElementById("curve" + id);
     const inputs = [];
     let saved = null, draft = [], index = 0, live = {}, groupIndex=0, zoneIndex=0;
-    let busy = false, expanded = false, error = null, inspected = false;
+    let busy = false, expanded = false, error = null, inspected = false, stale = false;
 
     function notify(message) {
       el("Message").textContent = message;
@@ -173,14 +173,23 @@
       inputs.forEach((input,i) => input.closest("tr").classList.toggle("current", match === index && i === +live.CURVE_LEVEL));
     }
 
+    function invalidate(message) {
+      stale = true;
+      live = {};
+      controls();
+      describeLive();
+      notify(message);
+      return new Error(message);
+    }
+
     function status(data) {
+      if (stale) return;
+      if (!busy && saved && data.CURVE_REV && data.CURVE_REV !== saved.revision) {
+        invalidate("配置已在别处更新，请重新读取后再操作。");
+        return;
+      }
       live = data;
       describeLive();
-      if (!busy && saved && data.CURVE_REV && data.CURVE_REV !== saved.revision) {
-        el("Switch").disabled=true;
-        el("Save").disabled=true;
-        notify("配置已在别处更新，请重新读取后再操作。");
-      }
     }
 
     function option(id,title,choose) {
@@ -227,7 +236,7 @@
       const enabled = !!saved && saved.enabled;
       error = firstError(draft);
       el("Fields").disabled = busy || !saved;
-      el("Switch").disabled = busy || !saved || (!enabled && !saved.valid);
+      el("Switch").disabled = busy || stale || (!enabled && !saved.valid);
       el("Switch").classList.toggle("on", enabled);
       el("Switch").setAttribute("aria-checked", String(enabled));
       el("Reload").disabled = busy;
@@ -242,7 +251,7 @@
       el("Reset").disabled = !t.rows.some((row,i) => draft[t.offset+i] !== String(row.ma));
       el("ResetAll").disabled = !edited;
       el("Discard").disabled = !changes;
-      el("Save").disabled = !!error || (!changes && (!saved || saved.valid));
+      el("Save").disabled = busy || stale || !!error || (!changes && saved.valid);
       el("Save").textContent = saved && !saved.valid ? "修复并保存" : "保存曲线";
       inputs.forEach((input,i) => {
         const reason = issue(draft, t, i);
@@ -356,6 +365,7 @@
         schema=kv.CURVE_SCHEMA;
         meta=kv.CURVE_META;
         saved=result;
+        stale=false;
         draft=saved.values.slice();
         el("Soc").textContent="";
         groups.forEach((g,i)=>option("Soc",g.name,()=>selectGroup(i,zoneIndex)));
@@ -365,6 +375,8 @@
         navigate(index);
       } catch (e) {
         saved=null;
+        live={};
+        describeLive();
         notify(e.message);
       } finally {
         busy=false;
@@ -373,7 +385,7 @@
     }
 
     function commit(toggle) {
-      if (busy || !saved || (!toggle && error)) return;
+      if (busy || stale || !saved || (!toggle && error)) return;
       // Toggle saved settings only. A half-edited row must never block switching off.
       const desired = toggle ? !saved.enabled : saved.enabled;
       const values = (toggle ? saved.values : draft).slice();
@@ -384,10 +396,13 @@
           const latest = decode(await api.read());
           if (latest.schema !== schema || latest.meta !== meta || latest.revision !== saved.revision ||
               latest.enabled !== saved.enabled || latest.valid !== saved.valid ||
-              latest.values.join() !== saved.values.join()) throw new Error("配置已在别处更新，请先重新读取");
+              latest.values.join() !== saved.values.join()) {
+            throw invalidate("配置已在别处更新，请先重新读取");
+          }
           const result = decode(await api.write(desired,values.join(),schema,saved.revision));
-          if (result.schema!==schema || result.meta!==meta || !result.valid || result.enabled !== desired || result.values.join() !== values.join())
-            throw new Error("保存回读与提交不一致，请重新读取");
+          if (result.schema!==schema || result.meta!==meta || !result.valid || result.enabled !== desired || result.values.join() !== values.join()) {
+            throw invalidate("保存回读与提交不一致，请重新读取");
+          }
           saved = result;
           if (!toggle) draft = result.values.slice();
           notify("");

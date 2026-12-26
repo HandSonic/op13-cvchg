@@ -286,7 +286,7 @@ pub fn export_diag_bundle(
     fs::create_dir_all(&env.export_dir).map_err(|_| "mkdir_failed")?;
 
     let policy = DevicePolicy::resolve(env, 0);
-    let status_txt = cmd_status(env);
+    let status_txt = cmd_status(env, true);
     let recon_txt = run_recon(env);
     let nodes_txt = cmd_nodes(env);
 

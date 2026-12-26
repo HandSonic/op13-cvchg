@@ -2175,6 +2175,12 @@ fn test_op13_pjz110_snapshot_zero_regression() {
     bad_temp.engage_resume_temp = 500;
     assert_eq!(bad_temp.validate().unwrap_err().code, "invalid_temp_bounds");
 
+    // Overview skips only the UFCS catalog. The diagnostic snapshot remains complete.
+    let (rc, brief) = dispatch_webui(&env, &["status".into(), "brief".into()]);
+    assert_eq!(rc, 0);
+    assert!(brief.contains("RESULT=ok\n") && brief.contains("BATT_LOG_OK=1\n"));
+    assert!(!brief.contains("\nCURVE_"));
+
     // 3. Exact `webui status` snapshot for OnePlus 13 (PJZ110)
     let (rc, status) = dispatch_webui(&env, &["status".into()]);
     assert_eq!(rc, 0);
